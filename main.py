@@ -1,11 +1,18 @@
-import os
+"""Exact 0/1 knapsack with a method selected for each input case."""
+
 from bisect import bisect_right
 from math import gcd
+from pathlib import Path
 
 
-def _capacity_dp(items, capacity):
+DP_WORK_LIMIT = 2_000_000
+
+
+def _capacity_dp(items: list[tuple[int, int]], capacity: int) -> int:
+    """dp[c] is the best value using at most c weight."""
     dp = [0] * (capacity + 1)
     for weight, value in items:
+        # Descending capacities prevent an item from being used twice.
         for c in range(capacity, weight - 1, -1):
             candidate = dp[c - weight] + value
             if candidate > dp[c]:
@@ -13,150 +20,126 @@ def _capacity_dp(items, capacity):
     return dp[capacity]
 
 
-def _value_dp(items, capacity, total_value):
+def _value_dp(
+    items: list[tuple[int, int]], capacity: int, total_value: int
+) -> int:
+    """dp[v] is the minimum weight achieving exactly value v."""
     infinity = capacity + 1
     dp = [infinity] * (total_value + 1)
     dp[0] = 0
-    reachable_value = 0
-
+    best_value = 0
     for weight, value in items:
-        upper = reachable_value + value
-        for target in range(upper, value - 1, -1):
-            candidate = dp[target - value] + weight
-            if candidate < dp[target]:
-                dp[target] = candidate
+        # Any feasible new subset extends a previously feasible subset.
+        # The range is fixed before this descending pass updates best_value.
+        for v in range(best_value + value, value - 1, -1):
+            candidate = dp[v - value] + weight
+            if candidate < dp[v]:
+                # Since infinity is capacity + 1, this update is feasible.
+                dp[v] = candidate
+                if v > best_value:
+                    best_value = v
+    return best_value
 
-        while dp[upper] > capacity:
-            upper -= 1
-        reachable_value = upper
 
-    return reachable_value
-
-
-def _frontier(items, capacity):
-    pairs = [(0, 0)]
+def _subsets(items: list[tuple[int, int]], capacity: int) -> list[tuple[int, int]]:
+    """Enumerate feasible (weight, value) pairs, including the empty subset."""
+    subsets = [(0, 0)]
     for weight, value in items:
         additions = [
-            (old_weight + weight, old_value + value)
-            for old_weight, old_value in pairs
-            if old_weight + weight <= capacity
+            (w + weight, v + value)
+            for w, v in subsets
+            if w + weight <= capacity
         ]
-        pairs.extend(additions)
+        subsets.extend(additions)
+    return subsets
 
-    pairs.sort()
+
+def _meet_in_middle(items: list[tuple[int, int]], capacity: int) -> int:
+    middle = len(items) // 2
+    left = _subsets(items[:middle], capacity)
+    left.sort()
+
+    # Keep only strict improvements: binary search then gives the best value
+    # at or below any remaining capacity, including for duplicate weights.
     weights = []
     values = []
-    best_value = -1
-
-    for weight, value in pairs:
-        if value <= best_value:
-            continue
-        if weights and weights[-1] == weight:
-            values[-1] = value
-        else:
+    best = -1
+    for weight, value in left:
+        if value > best:
             weights.append(weight)
             values.append(value)
-        best_value = value
-
-    return weights, values
-
-
-def _meet_in_the_middle(items, capacity):
-    middle = len(items) // 2
-    left_weights, left_values = _frontier(items[:middle], capacity)
-    right_weights, right_values = _frontier(items[middle:], capacity)
-
-    if len(left_weights) > len(right_weights):
-        left_weights, right_weights = right_weights, left_weights
-        left_values, right_values = right_values, left_values
+            best = value
 
     answer = 0
-    for weight, value in zip(left_weights, left_values):
-        index = bisect_right(right_weights, capacity - weight) - 1
-        candidate = value + right_values[index]
+    for weight, value in _subsets(items[middle:], capacity):
+        index = bisect_right(weights, capacity - weight) - 1
+        candidate = value + values[index]
         if candidate > answer:
             answer = candidate
-
     return answer
 
 
-def solve_bytes(data: bytes) -> bytes:
-    numbers = iter(map(int, data.split()))
-    test_count = next(numbers, 0)
-    answers = []
-    work_limit = 2_000_000
+def _knapsack(items: list[tuple[int, int]], capacity: int) -> int:
+    if not items:
+        return 0
+    total_weight = sum(weight for weight, _ in items)
+    total_value = sum(value for _, value in items)
+    if total_weight <= capacity:
+        return total_value
 
-    for _ in range(test_count):
-        item_count = next(numbers)
+    # Scaling by the common weight divisor preserves feasibility exactly.
+    divisor = 0
+    for weight, _ in items:
+        divisor = gcd(divisor, weight)
+        if divisor == 1:
+            break
+    if divisor > 1:
+        capacity //= divisor
+        items = [(weight // divisor, value) for weight, value in items]
+
+    n = len(items)
+    capacity_work = n * capacity
+    value_work = n * total_value
+    best_dp_work = min(capacity_work, value_work)
+
+    if n <= 30:
+        # A rough comparison includes enumeration, sorting, and searches.
+        subset_work = 8 * ((1 << (n // 2)) + (1 << (n - n // 2)))
+        if best_dp_work > DP_WORK_LIMIT or subset_work < best_dp_work:
+            return _meet_in_middle(items, capacity)
+
+    if capacity_work <= value_work:
+        return _capacity_dp(items, capacity)
+    return _value_dp(items, capacity, total_value)
+
+
+def solve_bytes(data: bytes) -> bytes:
+    """Parse a batch and return one exact optimum per line."""
+    numbers = iter(map(int, data.split()))
+    case_count = next(numbers)
+    answers = []
+    for _ in range(case_count):
+        count = next(numbers)
         capacity = next(numbers)
         items = []
-        total_weight = 0
-        total_value = 0
-        weight_gcd = 0
-        bonus = 0
-
-        for _ in range(item_count):
+        for _ in range(count):
             weight = next(numbers)
             value = next(numbers)
-            if weight > capacity or value <= 0:
-                continue
-            if weight == 0:
-                bonus += value
-                continue
-            items.append((weight, value))
-            total_weight += weight
-            total_value += value
-            weight_gcd = gcd(weight_gcd, weight)
-
-        if total_weight <= capacity:
-            answers.append(str(bonus + total_value))
-            continue
-
-        if weight_gcd > 1:
-            capacity //= weight_gcd
-            items = [
-                (weight // weight_gcd, value)
-                for weight, value in items
-            ]
-
-        n = len(items)
-        capacity_work = n * capacity
-        value_work = n * total_value
-        dp_work = min(capacity_work, value_work)
-
-        use_mitm = False
-        if n <= 30:
-            half = n // 2
-            mitm_work = 6 * ((1 << half) + (1 << (n - half)))
-            use_mitm = dp_work > work_limit or mitm_work < dp_work
-
-        if use_mitm:
-            answer = _meet_in_the_middle(items, capacity)
-        elif capacity_work <= value_work:
-            answer = _capacity_dp(items, capacity)
-        else:
-            answer = _value_dp(items, capacity, total_value)
-
-        answers.append(str(bonus + answer))
-
-    if not answers:
-        return b""
-    return ("\n".join(answers) + "\n").encode("ascii")
+            if weight <= capacity and value > 0:
+                items.append((weight, value))
+        answers.append(str(_knapsack(items, capacity)))
+    return ("\n".join(answers) + ("\n" if answers else "")).encode("ascii")
 
 
-def main():
-    input_name = next(
-        name for name in os.listdir("/input") if name.endswith(".in")
-    )
-    input_path = os.path.join("/input", input_name)
-    output_path = os.path.join("/output", input_name[:-3] + ".out")
-
-    with open(input_path, "rb") as source:
-        result = solve_bytes(source.read())
-
-    os.makedirs("/output", exist_ok=True)
-    with open(output_path, "wb") as destination:
-        destination.write(result)
+def main() -> None:
+    inputs = list(Path("/input").glob("*.in"))
+    if len(inputs) != 1:
+        raise RuntimeError("Expected exactly one .in file in /input")
+    source = inputs[0]
+    result = solve_bytes(source.read_bytes())
+    output = Path("/output")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / (source.stem + ".out")).write_bytes(result)
 
 
 if __name__ == "__main__":
